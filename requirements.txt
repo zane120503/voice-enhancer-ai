@@ -15,6 +15,7 @@ pyaudio>=0.2.11
 
 # Audio format support
 pydub>=0.25.0
+ffmpeg-python>=0.2.0
 
 # Configuration and utilities
 pyyaml>=6.0
