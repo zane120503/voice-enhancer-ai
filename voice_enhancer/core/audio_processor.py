@@ -21,10 +21,80 @@ class AudioProcessor:
         self.hop_length = 512
         
     def load_audio(self, file_path: str) -> Tuple[np.ndarray, int]:
-        """Load audio file"""
+        """Load audio file with multiple format support"""
         try:
-            audio, sr = librosa.load(file_path, sr=self.sample_rate)
-            return audio, sr
+            # Check if file exists
+            import os
+            if not os.path.exists(file_path):
+                raise FileNotFoundError(f"Audio file not found: {file_path}")
+            
+            # Try to load with librosa first
+            try:
+                audio, sr = librosa.load(file_path, sr=self.sample_rate)
+                logger.info(f"Successfully loaded audio with librosa: {file_path}")
+                return audio, sr
+            except Exception as librosa_error:
+                logger.warning(f"Librosa failed, trying alternative method: {librosa_error}")
+                
+                # Try with soundfile as fallback
+                try:
+                    import soundfile as sf
+                    audio, sr = sf.read(file_path)
+                    
+                    # Convert to mono if stereo
+                    if len(audio.shape) > 1:
+                        audio = np.mean(audio, axis=1)
+                    
+                    # Resample if needed
+                    if sr != self.sample_rate:
+                        audio = librosa.resample(audio, orig_sr=sr, target_sr=self.sample_rate)
+                        sr = self.sample_rate
+                    
+                    logger.info(f"Successfully loaded audio with soundfile: {file_path}")
+                    return audio, sr
+                    
+                except Exception as sf_error:
+                    logger.error(f"Soundfile also failed: {sf_error}")
+                    
+                    # Try with pydub as last resort
+                    try:
+                        from pydub import AudioSegment
+                        from pydub.utils import which
+                        
+                        # Load with pydub
+                        audio_segment = AudioSegment.from_file(file_path)
+                        
+                        # Convert to numpy array
+                        audio = np.array(audio_segment.get_array_of_samples())
+                        
+                        # Convert to mono if stereo
+                        if audio_segment.channels > 1:
+                            audio = audio.reshape((-1, audio_segment.channels))
+                            audio = np.mean(audio, axis=1)
+                        
+                        # Convert to float and normalize
+                        if audio_segment.sample_width == 1:  # 8-bit
+                            audio = audio.astype(np.float32) / 128.0
+                        elif audio_segment.sample_width == 2:  # 16-bit
+                            audio = audio.astype(np.float32) / 32768.0
+                        elif audio_segment.sample_width == 4:  # 32-bit
+                            audio = audio.astype(np.float32) / 2147483648.0
+                        else:
+                            audio = audio.astype(np.float32) / (2**(audio_segment.sample_width * 8 - 1))
+                        
+                        # Resample if needed
+                        sr = audio_segment.frame_rate
+                        if sr != self.sample_rate:
+                            audio = librosa.resample(audio, orig_sr=sr, target_sr=self.sample_rate)
+                            sr = self.sample_rate
+                        
+                        logger.info(f"Successfully loaded audio with pydub: {file_path}")
+                        return audio, sr
+                        
+                    except Exception as pydub_error:
+                        logger.error(f"Pydub also failed: {pydub_error}")
+                        raise Exception(f"Failed to load audio with all methods. Librosa: {librosa_error}, Soundfile: {sf_error}, Pydub: {pydub_error}")
+                        
         except Exception as e:
             logger.error(f"Error loading audio: {e}")
             raise
