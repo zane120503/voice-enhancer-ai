@@ -100,7 +100,7 @@ class CLIInterface:
             return
         
         try:
-            # Load audio fsdfsdfdf
+            # Load audio
             audio, sr = load_audio(file_path, AUDIO_CONFIG['sample_rate'])
             
             if audio is None:
