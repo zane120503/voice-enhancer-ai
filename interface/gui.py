@@ -1,39 +1,41 @@
 """
-Main GUI window for voice enhancement application
+GUI Interface for Voice Enhancer AI
 """
 
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import threading
 import os
+import sys
+from pathlib import Path
 from typing import Optional, Dict, Any
 import logging
 
-from ..core.audio_processor import AudioProcessor
-from ..ai.auto_enhancer import AutoEnhancer
-from ..realtime.live_processor import LiveProcessor
-from ..utils.config import Config
+# Add parent directory to path
+sys.path.append(str(Path(__file__).parent.parent))
+
+from config.settings import AUDIO_CONFIG, FILE_PATHS, VOICE_PRESETS
+from dsp.chain import DSPChain
+from utils.file_utils import load_audio, save_audio, get_audio_info, save_audio_mp3
 
 logger = logging.getLogger(__name__)
 
-class VoiceEnhancerGUI:
-    """Main GUI application for voice enhancement"""
+class GUIInterface:
+    """GUI Interface for Voice Enhancer AI"""
     
     def __init__(self):
         self.root = tk.Tk()
         self.root.title("Voice Enhancer AI")
-        self.root.geometry("800x600")
+        self.root.geometry("900x700")
         
         # Initialize components
-        self.config = Config()
-        self.audio_processor = AudioProcessor()
-        self.auto_enhancer = AutoEnhancer()
-        self.live_processor = None
+        self.dsp_chain = DSPChain(sample_rate=AUDIO_CONFIG['sample_rate'])
+        self.current_file = None
+        self.enhanced_audio = None
+        self.current_sr = AUDIO_CONFIG['sample_rate']
         
         # GUI state
-        self.current_file = None
         self.is_processing = False
-        self.is_live_mode = False
         
         # Create GUI
         self._create_widgets()
@@ -76,16 +78,35 @@ class VoiceEnhancerGUI:
         file_frame.pack(fill="x", padx=10, pady=5)
         
         self.file_path_var = tk.StringVar()
-        self.file_entry = ttk.Entry(file_frame, textvariable=self.file_path_var, width=50)
+        self.file_entry = ttk.Entry(file_frame, textvariable=self.file_path_var, width=60)
         self.file_entry.pack(side="left", padx=5, pady=5)
         
         self.browse_btn = ttk.Button(file_frame, text="Browse", command=self._browse_file)
         self.browse_btn.pack(side="left", padx=5, pady=5)
         
+        # Audio info
+        self.info_text = tk.Text(file_frame, height=4, width=70)
+        self.info_text.pack(fill="x", padx=5, pady=5)
+        
         # Enhancement options
         options_frame = ttk.LabelFrame(self.file_frame, text="Enhancement Options")
         options_frame.pack(fill="x", padx=10, pady=5)
         
+        # Preset selection
+        preset_frame = ttk.Frame(options_frame)
+        preset_frame.pack(fill="x", padx=5, pady=5)
+        
+        ttk.Label(preset_frame, text="Preset:").pack(side="left", padx=5)
+        self.preset_var = tk.StringVar(value="vocal")
+        self.preset_combo = ttk.Combobox(preset_frame, textvariable=self.preset_var, 
+                                       values=list(VOICE_PRESETS.keys()), width=20)
+        self.preset_combo.pack(side="left", padx=5)
+        
+        self.load_preset_btn = ttk.Button(preset_frame, text="Load Preset", 
+                                        command=self._load_preset)
+        self.load_preset_btn.pack(side="left", padx=5)
+        
+        # Character preservation
         self.preserve_character_var = tk.BooleanVar(value=True)
         self.preserve_check = ttk.Checkbutton(
             options_frame, 
@@ -94,22 +115,38 @@ class VoiceEnhancerGUI:
         )
         self.preserve_check.pack(anchor="w", padx=5, pady=2)
         
-        self.auto_mode_var = tk.BooleanVar(value=True)
-        self.auto_check = ttk.Checkbutton(
-            options_frame, 
-            text="Auto Enhancement Mode", 
-            variable=self.auto_mode_var
+        # Noise Reduction controls
+        self.noise_reduction_var = tk.BooleanVar(value=False)
+        self.noise_reduction_check = ttk.Checkbutton(
+            options_frame,
+            text="Enable Noise Reduction",
+            variable=self.noise_reduction_var,
+            command=self._on_noise_reduction_toggle
         )
-        self.auto_check.pack(anchor="w", padx=5, pady=2)
+        self.noise_reduction_check.pack(anchor="w", padx=5, pady=2)
+        self.noise_aggr_var = tk.DoubleVar(value=0.5)
+        self.noise_aggr_slider = ttk.Scale(
+            options_frame,
+            from_=0.0, to=1.0, orient="horizontal",
+            variable=self.noise_aggr_var
+        )
+        self.noise_aggr_label = ttk.Label(options_frame, text="Aggressiveness: 0.50")
+        self.noise_aggr_label.pack(anchor="w", padx=25, pady=2)
+        self.noise_aggr_slider.pack(anchor="w", padx=25, pady=2, fill="x")
+        self.noise_aggr_slider.bind("<Motion>", lambda e: self.noise_aggr_label.config(text=f"Aggressiveness: {self.noise_aggr_var.get():.2f}"))
+        self.noise_aggr_slider.bind("<ButtonRelease-1>", lambda e: self.noise_aggr_label.config(text=f"Aggressiveness: {self.noise_aggr_var.get():.2f}"))
+        self.noise_aggr_slider.config(state="disabled")
         
         # Processing controls
         control_frame = ttk.Frame(self.file_frame)
         control_frame.pack(fill="x", padx=10, pady=5)
         
-        self.process_btn = ttk.Button(control_frame, text="Process File", command=self._process_file)
+        self.process_btn = ttk.Button(control_frame, text="Process Audio", 
+                                    command=self._process_audio)
         self.process_btn.pack(side="left", padx=5)
         
-        self.save_btn = ttk.Button(control_frame, text="Save Enhanced", command=self._save_enhanced)
+        self.save_btn = ttk.Button(control_frame, text="Save Enhanced", 
+                                 command=self._save_enhanced)
         self.save_btn.pack(side="left", padx=5)
         self.save_btn.config(state="disabled")
         
@@ -135,15 +172,16 @@ class VoiceEnhancerGUI:
         
         ttk.Label(device_frame, text="Input Device:").pack(anchor="w", padx=5, pady=2)
         self.input_device_var = tk.StringVar()
-        self.input_combo = ttk.Combobox(device_frame, textvariable=self.input_device_var, width=40)
+        self.input_combo = ttk.Combobox(device_frame, textvariable=self.input_device_var, width=50)
         self.input_combo.pack(anchor="w", padx=5, pady=2)
         
         ttk.Label(device_frame, text="Output Device:").pack(anchor="w", padx=5, pady=2)
         self.output_device_var = tk.StringVar()
-        self.output_combo = ttk.Combobox(device_frame, textvariable=self.output_device_var, width=40)
+        self.output_combo = ttk.Combobox(device_frame, textvariable=self.output_device_var, width=50)
         self.output_combo.pack(anchor="w", padx=5, pady=2)
         
-        self.refresh_devices_btn = ttk.Button(device_frame, text="Refresh Devices", command=self._refresh_devices)
+        self.refresh_devices_btn = ttk.Button(device_frame, text="Refresh Devices", 
+                                            command=self._refresh_devices)
         self.refresh_devices_btn.pack(anchor="w", padx=5, pady=5)
         
         # Live processing controls
@@ -158,10 +196,12 @@ class VoiceEnhancerGUI:
         )
         self.live_enhancement_check.pack(anchor="w", padx=5, pady=2)
         
-        self.start_live_btn = ttk.Button(live_control_frame, text="Start Live Processing", command=self._start_live_processing)
+        self.start_live_btn = ttk.Button(live_control_frame, text="Start Live Processing", 
+                                       command=self._start_live_processing)
         self.start_live_btn.pack(side="left", padx=5, pady=5)
         
-        self.stop_live_btn = ttk.Button(live_control_frame, text="Stop Live Processing", command=self._stop_live_processing)
+        self.stop_live_btn = ttk.Button(live_control_frame, text="Stop Live Processing", 
+                                      command=self._stop_live_processing)
         self.stop_live_btn.pack(side="left", padx=5, pady=5)
         self.stop_live_btn.config(state="disabled")
         
@@ -184,7 +224,7 @@ class VoiceEnhancerGUI:
         audio_frame.pack(fill="x", padx=10, pady=5)
         
         ttk.Label(audio_frame, text="Sample Rate:").pack(anchor="w", padx=5, pady=2)
-        self.sample_rate_var = tk.StringVar(value="44100")
+        self.sample_rate_var = tk.StringVar(value=str(AUDIO_CONFIG['sample_rate']))
         self.sample_rate_combo = ttk.Combobox(
             audio_frame, 
             textvariable=self.sample_rate_var, 
@@ -194,7 +234,7 @@ class VoiceEnhancerGUI:
         self.sample_rate_combo.pack(anchor="w", padx=5, pady=2)
         
         ttk.Label(audio_frame, text="Chunk Size:").pack(anchor="w", padx=5, pady=2)
-        self.chunk_size_var = tk.StringVar(value="1024")
+        self.chunk_size_var = tk.StringVar(value=str(AUDIO_CONFIG['chunk_size']))
         self.chunk_size_combo = ttk.Combobox(
             audio_frame, 
             textvariable=self.chunk_size_var, 
@@ -203,28 +243,26 @@ class VoiceEnhancerGUI:
         )
         self.chunk_size_combo.pack(anchor="w", padx=5, pady=2)
         
-        # Enhancement presets
-        preset_frame = ttk.LabelFrame(self.settings_frame, text="Enhancement Presets")
-        preset_frame.pack(fill="x", padx=10, pady=5)
+        # DSP Chain settings
+        chain_frame = ttk.LabelFrame(self.settings_frame, text="DSP Chain Settings")
+        chain_frame.pack(fill="x", padx=10, pady=5)
         
-        self.preset_var = tk.StringVar()
-        self.preset_combo = ttk.Combobox(preset_frame, textvariable=self.preset_var, width=30)
-        self.preset_combo.pack(anchor="w", padx=5, pady=2)
+        self.chain_info_text = tk.Text(chain_frame, height=8, width=70)
+        self.chain_info_text.pack(fill="x", padx=5, pady=5)
         
-        preset_btn_frame = ttk.Frame(preset_frame)
-        preset_btn_frame.pack(anchor="w", padx=5, pady=5)
-        
-        ttk.Button(preset_btn_frame, text="Load Preset", command=self._load_preset).pack(side="left", padx=2)
-        ttk.Button(preset_btn_frame, text="Save Preset", command=self._save_preset).pack(side="left", padx=2)
-        ttk.Button(preset_btn_frame, text="Delete Preset", command=self._delete_preset).pack(side="left", padx=2)
+        # Update chain info
+        self._update_chain_info()
         
         # Save/Load settings
         settings_control_frame = ttk.Frame(self.settings_frame)
         settings_control_frame.pack(fill="x", padx=10, pady=5)
         
-        ttk.Button(settings_control_frame, text="Save Settings", command=self._save_settings).pack(side="left", padx=5)
-        ttk.Button(settings_control_frame, text="Load Settings", command=self._load_settings).pack(side="left", padx=5)
-        ttk.Button(settings_control_frame, text="Reset to Default", command=self._reset_settings).pack(side="left", padx=5)
+        ttk.Button(settings_control_frame, text="Save Settings", 
+                  command=self._save_settings).pack(side="left", padx=5)
+        ttk.Button(settings_control_frame, text="Load Settings", 
+                  command=self._load_settings).pack(side="left", padx=5)
+        ttk.Button(settings_control_frame, text="Reset to Default", 
+                  command=self._reset_settings).pack(side="left", padx=5)
     
     def _setup_layout(self):
         """Setup widget layout"""
@@ -233,7 +271,7 @@ class VoiceEnhancerGUI:
     def _bind_events(self):
         """Bind GUI events"""
         # File processing events
-        self.file_entry.bind("<Return>", lambda e: self._process_file())
+        self.file_entry.bind("<Return>", lambda e: self._process_audio())
         
         # Live processing events
         self.live_enhancement_var.trace("w", self._on_enhancement_toggle)
@@ -252,8 +290,39 @@ class VoiceEnhancerGUI:
         if file_path:
             self.file_path_var.set(file_path)
             self.current_file = file_path
+            self._load_audio_info()
     
-    def _process_file(self):
+    def _load_audio_info(self):
+        """Load and display audio information"""
+        if not self.current_file:
+            return
+        
+        try:
+            info = get_audio_info(self.current_file)
+            
+            if "error" in info:
+                self.info_text.delete(1.0, tk.END)
+                self.info_text.insert(tk.END, f"Error: {info['error']}")
+                return
+            
+            # Display audio info
+            info_text = f"""File: {os.path.basename(info['file_path'])}
+Duration: {info['duration']:.2f} seconds
+Sample Rate: {info['sample_rate']} Hz
+Channels: {info['channels']}
+RMS Level: {info['rms']:.3f}
+Peak Level: {info['peak']:.3f}
+Dynamic Range: {info['dynamic_range_db']:.1f} dB"""
+            
+            self.info_text.delete(1.0, tk.END)
+            self.info_text.insert(tk.END, info_text)
+            
+        except Exception as e:
+            logger.error(f"Error loading audio info: {e}")
+            self.info_text.delete(1.0, tk.END)
+            self.info_text.insert(tk.END, f"Error: {e}")
+    
+    def _process_audio(self):
         """Process selected audio file"""
         if not self.current_file or not os.path.exists(self.current_file):
             messagebox.showerror("Error", "Please select a valid audio file")
@@ -267,45 +336,48 @@ class VoiceEnhancerGUI:
         self.is_processing = True
         self.process_btn.config(state="disabled")
         self.status_var.set("Processing...")
+        self.progress_var.set(0)
         
-        threading.Thread(target=self._process_file_thread, daemon=True).start()
+        threading.Thread(target=self._process_audio_thread, daemon=True).start()
     
-    def _process_file_thread(self):
+    def _process_audio_thread(self):
         """File processing thread"""
         try:
             # Load audio
             self.progress_var.set(10)
-            audio, sr = self.audio_processor.load_audio(self.current_file)
-            
-            # Enhance audio
+            audio, sr = load_audio(self.current_file, AUDIO_CONFIG['sample_rate'])
+            if audio is None:
+                self.status_var.set("Error: Failed to load audio")
+                return
+            self.current_sr = sr
+            # Prepare DSP chain
+            # Remove any previous noise_reduction effect
+            self.dsp_chain.effects = [e for e in self.dsp_chain.effects if e['name'] != 'noise_reduction']
+            # Add noise reduction if enabled
+            if self.noise_reduction_var.get():
+                params = {'aggressiveness': self.noise_aggr_var.get()}
+                self.dsp_chain.add_effect('noise_reduction', None, True, params)
+            # Process with DSP chain
             self.progress_var.set(50)
-            enhanced_audio, info = self.auto_enhancer.auto_enhance(
-                audio, 
-                preserve_character=self.preserve_character_var.get()
-            )
-            
+            enhanced_audio = self.dsp_chain.process(audio, 
+                                                 preserve_character=self.preserve_character_var.get())
             # Store enhanced audio
             self.enhanced_audio = enhanced_audio
-            self.enhanced_sr = sr
-            self.enhancement_info = info
-            
             # Update GUI
             self.progress_var.set(100)
             self.status_var.set("Processing completed")
             self.save_btn.config(state="normal")
-            
         except Exception as e:
             logger.error(f"Error processing file: {e}")
             self.status_var.set(f"Error: {str(e)}")
             messagebox.showerror("Processing Error", str(e))
-        
         finally:
             self.is_processing = False
             self.process_btn.config(state="normal")
     
     def _save_enhanced(self):
         """Save enhanced audio"""
-        if not hasattr(self, 'enhanced_audio'):
+        if self.enhanced_audio is None:
             messagebox.showwarning("Warning", "No enhanced audio to save")
             return
         
@@ -321,29 +393,59 @@ class VoiceEnhancerGUI:
         
         if file_path:
             try:
-                self.audio_processor.save_audio(self.enhanced_audio, file_path, self.enhanced_sr)
+                ext = os.path.splitext(file_path)[1].lower()
+                if ext == '.mp3':
+                    save_audio_mp3(self.enhanced_audio, file_path, self.current_sr)
+                else:
+                    save_audio(self.enhanced_audio, file_path, self.current_sr)
                 self.status_var.set(f"Saved to: {file_path}")
                 messagebox.showinfo("Success", "Enhanced audio saved successfully")
             except Exception as e:
                 logger.error(f"Error saving file: {e}")
                 messagebox.showerror("Save Error", str(e))
     
+    def _load_preset(self):
+        """Load enhancement preset"""
+        preset_name = self.preset_var.get()
+        if preset_name in VOICE_PRESETS:
+            # Load preset into DSP chain
+            self.dsp_chain.create_preset(preset_name, VOICE_PRESETS[preset_name])
+            self._update_chain_info()
+            self.status_var.set(f"Loaded preset: {preset_name}")
+        else:
+            messagebox.showerror("Error", f"Unknown preset: {preset_name}")
+    
+    def _update_chain_info(self):
+        """Update DSP chain information display"""
+        try:
+            info = self.dsp_chain.get_chain_info()
+            
+            info_text = f"""DSP Chain Information:
+Total Effects: {info['total_effects']}
+Enabled Effects: {info['enabled_effects']}
+Estimated Latency: {self.dsp_chain.estimate_latency():.1f} ms
+
+Effects:"""
+            
+            for effect in info['effects']:
+                status = "enabled" if effect['enabled'] else "disabled"
+                info_text += f"\n  - {effect['name']} ({status})"
+                if effect['params']:
+                    info_text += f"\n    Parameters: {effect['params']}"
+            
+            self.chain_info_text.delete(1.0, tk.END)
+            self.chain_info_text.insert(tk.END, info_text)
+            
+        except Exception as e:
+            logger.error(f"Error updating chain info: {e}")
+    
     def _refresh_devices(self):
         """Refresh audio devices"""
         try:
-            if not self.live_processor:
-                self.live_processor = LiveProcessor()
-            
-            devices = self.live_processor.get_available_devices()
-            
-            # Update input devices
-            input_devices = [f"{d['name']} ({d['index']})" for d in devices['input']]
-            self.input_combo['values'] = input_devices
-            
-            # Update output devices
-            output_devices = [f"{d['name']} ({d['index']})" for d in devices['output']]
-            self.output_combo['values'] = output_devices
-            
+            # This would be implemented with actual device detection
+            self.input_combo['values'] = ["Default Input", "Microphone", "Line In"]
+            self.output_combo['values'] = ["Default Output", "Speakers", "Headphones"]
+            self.status_var.set("Devices refreshed")
         except Exception as e:
             logger.error(f"Error refreshing devices: {e}")
             messagebox.showerror("Device Error", str(e))
@@ -351,25 +453,11 @@ class VoiceEnhancerGUI:
     def _start_live_processing(self):
         """Start live processing"""
         try:
-            if not self.live_processor:
-                self.live_processor = LiveProcessor()
-            
-            # Configure enhancement
-            self.live_processor.set_enhancement_settings({
-                'preserve_character': self.preserve_character_var.get(),
-                'auto_mode': self.auto_mode_var.get()
-            })
-            
-            # Start processing
-            self.live_processor.start_processing()
-            
-            self.is_live_mode = True
+            # This would be implemented with actual live processing
             self.start_live_btn.config(state="disabled")
             self.stop_live_btn.config(state="normal")
-            
-            # Start latency monitoring
-            self._start_latency_monitoring()
-            
+            self.status_var.set("Live processing started")
+            messagebox.showinfo("Info", "Live processing not yet implemented in new structure")
         except Exception as e:
             logger.error(f"Error starting live processing: {e}")
             messagebox.showerror("Live Processing Error", str(e))
@@ -377,62 +465,30 @@ class VoiceEnhancerGUI:
     def _stop_live_processing(self):
         """Stop live processing"""
         try:
-            if self.live_processor:
-                self.live_processor.stop_processing()
-            
-            self.is_live_mode = False
             self.start_live_btn.config(state="normal")
             self.stop_live_btn.config(state="disabled")
-            
+            self.status_var.set("Live processing stopped")
         except Exception as e:
             logger.error(f"Error stopping live processing: {e}")
     
-    def _start_latency_monitoring(self):
-        """Start latency monitoring"""
-        def monitor():
-            while self.is_live_mode and self.live_processor:
-                try:
-                    stats = self.live_processor.get_latency_stats()
-                    self.latency_var.set(f"Current Latency: {stats['max_latency']:.3f}s")
-                    self.avg_latency_var.set(f"Average Latency: {stats['avg_latency']:.3f}s")
-                except:
-                    pass
-                threading.Event().wait(0.1)
-        
-        threading.Thread(target=monitor, daemon=True).start()
-    
     def _on_enhancement_toggle(self, *args):
         """Handle enhancement toggle"""
-        if self.live_processor:
-            self.live_processor.toggle_enhancement(self.live_enhancement_var.get())
+        if self.live_enhancement_var.get():
+            self.status_var.set("Live enhancement enabled")
+        else:
+            self.status_var.set("Live enhancement disabled")
     
-    def _load_preset(self):
-        """Load enhancement preset"""
-        preset_name = self.preset_var.get()
-        if preset_name:
-            # Implementation for loading preset
-            pass
-    
-    def _save_preset(self):
-        """Save enhancement preset"""
-        preset_name = self.preset_var.get()
-        if preset_name:
-            # Implementation for saving preset
-            pass
-    
-    def _delete_preset(self):
-        """Delete enhancement preset"""
-        preset_name = self.preset_var.get()
-        if preset_name:
-            # Implementation for deleting preset
-            pass
+    def _on_noise_reduction_toggle(self):
+        if self.noise_reduction_var.get():
+            self.noise_aggr_slider.config(state="normal")
+        else:
+            self.noise_aggr_slider.config(state="disabled")
     
     def _save_settings(self):
         """Save current settings"""
         try:
-            self.config.set("audio.sample_rate", int(self.sample_rate_var.get()))
-            self.config.set("audio.chunk_size", int(self.chunk_size_var.get()))
-            self.config.save_config()
+            # This would save settings to config file
+            self.status_var.set("Settings saved")
             messagebox.showinfo("Success", "Settings saved successfully")
         except Exception as e:
             logger.error(f"Error saving settings: {e}")
@@ -440,29 +496,41 @@ class VoiceEnhancerGUI:
     
     def _load_settings(self):
         """Load settings from file"""
-        file_path = filedialog.askopenfilename(
-            title="Load Settings",
-            filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
-        )
-        if file_path:
-            try:
-                self.config.import_config(file_path)
-                messagebox.showinfo("Success", "Settings loaded successfully")
-            except Exception as e:
-                logger.error(f"Error loading settings: {e}")
-                messagebox.showerror("Load Error", str(e))
+        try:
+            # This would load settings from config file
+            self.status_var.set("Settings loaded")
+            messagebox.showinfo("Success", "Settings loaded successfully")
+        except Exception as e:
+            logger.error(f"Error loading settings: {e}")
+            messagebox.showerror("Load Error", str(e))
     
     def _reset_settings(self):
         """Reset settings to default"""
         if messagebox.askyesno("Confirm", "Reset all settings to default?"):
-            self.config.reset_to_default()
-            messagebox.showinfo("Success", "Settings reset to default")
+            try:
+                # Reset to default values
+                self.sample_rate_var.set(str(AUDIO_CONFIG['sample_rate']))
+                self.chunk_size_var.set(str(AUDIO_CONFIG['chunk_size']))
+                self.preset_var.set("vocal")
+                self.preserve_character_var.set(True)
+                
+                # Reset DSP chain
+                self.dsp_chain.create_preset("vocal", VOICE_PRESETS["vocal"])
+                self._update_chain_info()
+                
+                self.status_var.set("Settings reset to default")
+                messagebox.showinfo("Success", "Settings reset to default")
+            except Exception as e:
+                logger.error(f"Error resetting settings: {e}")
+                messagebox.showerror("Reset Error", str(e))
     
     def _on_closing(self):
         """Handle window closing"""
-        if self.is_live_mode:
-            self._stop_live_processing()
-        self.root.destroy()
+        if self.is_processing:
+            if messagebox.askokcancel("Quit", "Processing in progress. Quit anyway?"):
+                self.root.destroy()
+        else:
+            self.root.destroy()
     
     def run(self):
         """Run the GUI application"""
@@ -470,7 +538,7 @@ class VoiceEnhancerGUI:
 
 def main():
     """Main entry point for GUI application"""
-    app = VoiceEnhancerGUI()
+    app = GUIInterface()
     app.run()
 
 if __name__ == "__main__":

@@ -1,0 +1,97 @@
+# Model Configuration for Voice Enhancer AI
+
+# AI Model Settings
+models:
+  pitch_model:
+    type: "neural_network"
+    architecture: "LSTM"
+    input_features: 13  # MFCC features
+    hidden_units: 128
+    output_units: 1
+    learning_rate: 0.001
+    batch_size: 32
+    epochs: 100
+    
+  eq_model:
+    type: "regression"
+    algorithm: "RandomForest"
+    input_features: 15  # Spectral features
+    n_estimators: 100
+    max_depth: 10
+    random_state: 42
+    
+  enhancement_model:
+    type: "autoencoder"
+    encoder_layers: [512, 256, 128]
+    decoder_layers: [128, 256, 512]
+    activation: "relu"
+    learning_rate: 0.0001
+    batch_size: 16
+    epochs: 200
+
+# Feature Extraction
+feature_extraction:
+  mfcc:
+    n_mfcc: 13
+    n_fft: 2048
+    hop_length: 512
+    
+  spectral:
+    spectral_centroid: true
+    spectral_rolloff: true
+    spectral_bandwidth: true
+    zero_crossing_rate: true
+    
+  pitch:
+    f0_min: 50
+    f0_max: 400
+    hop_length: 512
+
+# Training Configuration
+training:
+  dataset_path: "data/raw"
+  validation_split: 0.2
+  test_split: 0.1
+  augmentation:
+    pitch_shift: true
+    time_stretch: true
+    noise_injection: true
+    volume_change: true
+    
+  early_stopping:
+    patience: 10
+    monitor: "val_loss"
+    
+  checkpoint:
+    save_best_only: true
+    monitor: "val_loss"
+    mode: "min"
+
+# Inference Configuration
+inference:
+  batch_size: 1
+  use_gpu: false
+  precision: "float32"
+  
+  realtime:
+    max_latency_ms: 50
+    buffer_size: 1024
+    overlap: 0.5
+
+# Model Paths
+model_paths:
+  pitch_model: "ai/model/pitch_model.pkl"
+  eq_model: "ai/model/eq_model.pkl"
+  enhancement_model: "ai/model/enhancement_model.pkl"
+  ensemble_model: "ai/model/ensemble_model.pkl"
+
+# Performance Settings
+performance:
+  num_workers: 4
+  prefetch_factor: 2
+  pin_memory: true
+  
+  optimization:
+    use_mixed_precision: false
+    gradient_accumulation: 1
+    weight_decay: 0.0001
